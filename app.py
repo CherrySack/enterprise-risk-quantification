@@ -12,6 +12,8 @@ from wsgiref.simple_server import make_server
 
 
 from project_config import PROJECTS
+import workspace_ui
+from workspace_ui import page
 
 
 def parse_record(pid, raw):
@@ -40,6 +42,8 @@ def parse_record(pid, raw):
             except ValueError:
                 raise ValueError(f'Invalid date for {f["label"]}.') from None
         result[key] = value
+    if pid == 43 and not result["low_loss"] <= result["loss"] <= result["high_loss"]:
+        raise ValueError("Loss estimates must satisfy low ≤ base ≤ high.")
     if pid == 54 and result["target"] > result["maximum"]:
         raise ValueError("Recovery target must not exceed the maximum tolerable outage.")
     if pid == 57 and result["residual"] > 25:
@@ -64,7 +68,7 @@ def metric(pid, r, today=None):
         return f"Risk {score}/25 · {risk_band(score)}"
     if mode == "quant":
         loss = r["frequency"] * r["loss"]
-        return f"Annual exposure {number(loss)} · {'Above appetite' if loss > r['appetite'] else 'Within appetite'}"
+        return f"Annual exposure {number(loss)} · {'Above appetite' if loss > r['appetite'] else 'Within appetite'} · {r['currency']} {number(r['frequency'] * r['low_loss'])}–{number(r['frequency'] * r['high_loss'])} range"
     if mode == "completion":
         return f"{'Complete' if r['status'] == 'Complete' else 'Open'} · {timing}"
     if mode == "review":
@@ -136,14 +140,11 @@ class Store:
             db.execute("UPDATE records SET archived=? WHERE project=? AND id=?", (int(archived), pid, rid))
 
     def seed(self):
-        for pid, p in PROJECTS.items():
+        from sample_data import examples
+        for pid, project in PROJECTS.items():
             if not self.list(pid) and not self.list(pid, True):
-                raw = {f["key"]: f["default"] for f in p["fields"]}
-                for f in p["fields"]:
-                    if f["kind"] == "select":
-                        raw[f["key"]] = f["choices"][0]
-                raw.update(name=f"Example {pid} record", owner="Business operations", due=date.today().isoformat(), notes="Illustrative sample; replace with your own information.")
-                self.save(pid, parse_record(pid, raw))
+                for raw in reversed(list(examples(project["fields"]))):
+                    self.save(pid, parse_record(pid, raw))
 
 
 def next_review_date(value, cadence):
@@ -182,10 +183,6 @@ footer{padding:20px 5%;color:#52677b;border-top:1px solid #d8e1eb;font-size:.85r
 
 def esc(value):
     return escape(str(value), quote=True)
-
-
-def page(title, body):
-    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} | Enterprise Risk Quantification</title><style>{CSS}</style></head><body><header><a href="/">Enterprise Risk Quantification</a></header><main>{body}</main><footer>Local business governance workspace · Illustrative decision support</footer></body></html>"""
 
 
 def stats(items):
@@ -249,7 +246,18 @@ def application(store):
         headers = [("Content-Type", "text/html; charset=utf-8")]
         body = ""
         if not parts and method == "GET":
-            body = project_page(store, 43)
+            body = workspace_ui.overview(store, __import__(__name__))
+        elif parts == ["import"] and method in ("GET", "POST"):
+            if method == "GET":
+                body = workspace_ui.import_page()
+            else:
+                length = int(env.get("CONTENT_LENGTH") or 0)
+                raw = parse_qs(env["wsgi.input"].read(length).decode("utf-8"), keep_blank_values=True)
+                try:
+                    workspace_ui.import_records(store, __import__(__name__), raw.get("payload", [""])[0])
+                    status, headers = "303 See Other", [("Location", "/p/" + str(next(iter(PROJECTS))))]
+                except ValueError as exc:
+                    status, body = "400 Bad Request", workspace_ui.import_page(str(exc))
         elif parts == ["export"] and method == "GET":
             body = json.dumps(store.list(), indent=2, ensure_ascii=False)
             headers = [("Content-Type", "application/json; charset=utf-8"), ("Content-Disposition", 'attachment; filename="business-grc-records.json"')]
@@ -259,7 +267,7 @@ def application(store):
             rid = int(tail[1]) if len(tail) == 2 and tail[1].isdigit() else None
             existing = store.get(pid, rid) if rid else None
             if not tail and method == "GET":
-                body = project_page(store, pid, parse_qs(env.get("QUERY_STRING", "")).get("archived") == ["1"])
+                body = workspace_ui.records(store, __import__(__name__), parse_qs(env.get("QUERY_STRING", "")))
             elif (tail == ["new"] or (len(tail) == 2 and tail[0] == "edit" and existing)) and method in ("GET", "POST"):
                 if method == "GET":
                     body = record_form(pid, existing["data"] if existing else None, rid)

@@ -21,3 +21,10 @@ PROJECTS = {
                 [field("frequency", "Events per year", "number", default=1), field("loss", "Loss per event", "number", default=10000),
                  field("appetite", "Annual appetite threshold", "number", default=25000), STATUS], "quant"),
 }
+
+# Additional workflow fields
+PROJECTS[43]["fields"].extend([
+    field('currency', 'Currency', 'text', (), 'USD'),
+    field('low_loss', 'Low loss per event', 'number', (), 6000),
+    field('high_loss', 'High loss per event', 'number', (), 15000),
+])
